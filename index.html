@@ -205,7 +205,7 @@ const DEF={
   ],
   ajustes:[
     {id:'vacrv',n:'C. Vacaciones Retribuciones Variables',t:'b'},
-    {id:'huelga',n:'Huelga',t:'b'},
+    {id:'huelga',n:'Huelga',t:'b',dias:true,v:0},
     {id:'pagaextra',n:'Paga extra',t:'b'}
   ],
   extras:[
@@ -235,6 +235,7 @@ const labS=id=>mesN(id).slice(0,3)+' '+id.split('-')[0].slice(2);
 const cap=s=>s.charAt(0).toUpperCase()+s.slice(1);
 function eur(n,sign){n=Math.round((+n||0)*100)/100||0;const neg=n<0;let[i,d]=Math.abs(n).toFixed(2).split('.');i=i.replace(/\B(?=(\d{3})+(?!\d))/g,'.');return(neg?'−':(sign&&n>0?'+':''))+i+','+d+' €'}
 function num(s){if(typeof s==='number')return s;s=String(s??'').replace(/[€\s]/g,'').replace(/[−–]/g,'-');if(s.includes(','))s=s.replace(/\./g,'').replace(',','.');const v=parseFloat(s);return isFinite(v)?v:0}
+const r2n=v=>Math.round(v*100)/100;
 const fmtIn=n=>(n==null||n==='')?'':String(+(+n).toFixed(2)).replace('.',',');
 
 const S={cfg:clone(DEF),recs:{},mode:'local',col:null,tab:'resumen',draft:null,dirty:false,range:'anio',rmes:null,started:false,wiz:null};
@@ -246,7 +247,8 @@ function migFijos(fs){return fs.filter(f=>f.id!=='cvac'&&f.id!=='itzarri')}
 function migExtras(es){es.forEach(e=>{if(e.n==='Transplante')e.n='Trasplante';if(OLDP[e.id]!=null&&Math.abs((+e.v)-OLDP[e.id])<0.005)e.v=NEWP[e.id]});return es}
 function migRec(r){if(!r)return false;const b=JSON.stringify(r);if(r.fijosSnap)r.fijosSnap=migFijos(r.fijosSnap);if(r.preciosAct)r.preciosAct=migExtras(r.preciosAct);return JSON.stringify(r)!==b}
 function mergeCfg(c){const o=clone(DEF);if(!c)return o;for(const k of Object.keys(o))if(c[k]!==undefined)o[k]=clone(c[k]);if((c.ver||1)<2){o.fijos=migFijos(o.fijos);o.extras=migExtras(o.extras);o.ver=2;S.needCfgSave=true}
-  o.extras.forEach(e=>{if(e.n==='Transplante'){e.n='Trasplante';S.needCfgSave=true}});return o}
+  o.extras.forEach(e=>{if(e.n==='Transplante'){e.n='Trasplante';S.needCfgSave=true}});
+  o.ajustes.forEach(a=>{if(a.id==='huelga'&&!a.dias){a.dias=true;if(a.v==null)a.v=0;S.needCfgSave=true}});return o}
 function loadLocal(){try{const raw=localStorage.getItem(LSKEY);if(raw){const d=JSON.parse(raw);S.cfg=mergeCfg(d.cfg);S.recs=d.recs||{};let ch=!!S.needCfgSave;S.needCfgSave=false;Object.values(S.recs).forEach(r=>{if(migRec(r))ch=true});if(ch)saveLocal()}}catch(e){}}
 function saveLocal(){try{localStorage.setItem(LSKEY,JSON.stringify({cfg:S.cfg,recs:S.recs}))}catch(e){}}
 /* ---------- sincronización cifrada con GitHub ---------- */
@@ -674,11 +676,11 @@ function compare(){
     (d<0?o.bad:o.more).push({k:e.n,t:'Registrado '+u(reg,e)+' · pagado '+u(paid,e),d:de||null});
   });
   // otros conceptos
-  const raj=rm.aj||{};
+  const raj=rm.aj||{},ajL=calc(M).lines.filter(l=>l.g==='aj');
   [...new Set([...Object.keys(raj).filter(k=>+raj[k]),...Object.keys(pa)])].forEach(id=>{
-    const a=S.cfg.ajustes.find(x=>x.id===id)||{n:id},reg=+raj[id]||0,paid=pa[id]||0,d=r2(paid-reg);
+    const L=ajL.find(l=>l.id===id),a=S.cfg.ajustes.find(x=>x.id===id)||{n:id},reg=L?r2(L.imp):(+raj[id]||0),paid=pa[id]||0,d=r2(paid-reg);
     if(Math.abs(d)<0.015)o.ok.push({k:a.n,t:eur(paid)});
-    else(d<0?o.bad:o.more).push({k:a.n,t:'Registrado '+eur(reg)+' · nómina '+eur(paid),d});
+    else(d<0?o.bad:o.more).push({k:a.n,t:'Registrado '+(L&&L.dias?fmtIn(L.q)+' día'+(L.q==1?'':'s')+' = ':'')+eur(reg)+' · nómina '+eur(paid)+(L&&L.dias&&L.v>0&&paid<0?' ('+fmtIn(r2(-paid/L.v))+' días)':''),d});
   });
   const cc=calc(M);
   return{out:o,est:cc.neto,netoPaid:st.p.neto!=null?st.p.neto:t.neto,retApp:cc.ret,retNom:t.ret};
@@ -739,6 +741,8 @@ const saveRec=id=>persist('m-'+id,S.recs[id]||null);
 function rec(id){return S.recs[id]||(S.recs[id]={})}
 
 /* ---------- cálculo ---------- */
+// conceptos por días (huelga): precio por día congelado al registrar el mes; si no, el de Tarifas
+function ajPrecio(r,d,ov){if(ov&&ov.ajP&&ov.ajP[d.id]!=null)return +ov.ajP[d.id];if(r&&r.ajP&&r.ajP[d.id]!=null)return +r.ajP[d.id];return +d.v||0}
 function calc(M,ov){
   ov=ov||{};
   const r=S.recs[M]||{}, a=S.recs[addM(M,-1)]||{};
@@ -751,7 +755,9 @@ function calc(M,ov){
   const lines=[];
   fijos.forEach(f=>lines.push({g:'fijo',n:f.n,imp:+f.v||0,t:f.t}));
   ex.forEach(e=>{const q=+act[e.id]||0;if(!q)return;lines.push({g:'extra',id:e.id,n:e.n,q:e.importe?null:q,v:+e.v||0,imp:e.importe?q:q*(+e.v||0),t:e.t})});
-  S.cfg.ajustes.forEach(d=>{const v=+aj[d.id]||0;if(v)lines.push({g:'aj',id:d.id,n:d.n,imp:v,t:d.t})});
+  S.cfg.ajustes.forEach(d=>{const v=+aj[d.id]||0;if(!v)return;
+    if(d.dias&&v>0){const p=ajPrecio(r,d,ov);lines.push({g:'aj',id:d.id,n:d.n,q:v,v:p,dias:true,imp:-v*p,t:d.t})}
+    else lines.push({g:'aj',id:d.id,n:d.n,imp:v,t:d.t})});
   const net=l=>l.t==='n'?l.imp:l.imp*k;
   const sum=(g)=>lines.filter(l=>l.g===g).reduce((s,l)=>s+net(l),0);
   const o={M,lines,ret,closed,fijoNet:sum('fijo'),extraNet:sum('extra'),ajNet:sum('aj'),
@@ -914,13 +920,13 @@ function vAjustes(){
   const extras=d.extras.map((e,i)=>`<div class="cfgrow"><div class="name"><input class="inp" id="e-n-${i}" data-cfg="extras" data-i="${i}" data-f="n" value="${esc(e.n)}" aria-label="Concepto"><button class="x" data-act="del" data-g="extras" data-i="${i}" aria-label="Eliminar ${esc(e.n)}">×</button></div>
     ${e.importe?`<input class="inp" disabled value="Importe exacto" aria-label="Se introduce el importe">`:`<input class="inp num mono" id="e-v-${i}" inputmode="decimal" data-cfg="extras" data-i="${i}" data-f="v" value="${fmtIn(e.v)}" aria-label="Precio por unidad">`}${typeSel('extras',i,e.t)}</div>`).join('');
   const ajs=d.ajustes.map((a,i)=>`<div class="cfgrow"><div class="name"><input class="inp" id="a-n-${i}" data-cfg="ajustes" data-i="${i}" data-f="n" value="${esc(a.n)}" aria-label="Concepto"><button class="x" data-act="del" data-g="ajustes" data-i="${i}" aria-label="Eliminar ${esc(a.n)}">×</button></div>
-    <span class="small muted" style="align-self:center">Importe variable</span>${typeSel('ajustes',i,a.t)}</div>`).join('');
+    ${a.dias?`<div style="display:flex;align-items:center;gap:6px;grid-column:1/-1"><input class="inp num mono" id="a-v-${i}" inputmode="decimal" data-cfg="ajustes" data-i="${i}" data-f="v" value="${fmtIn(a.v)}" aria-label="Descuento por día" style="flex:1"><span class="small muted" style="white-space:nowrap">€ por día</span></div><span class="small muted" style="align-self:center">Se resta por cada día</span>`:'<span class="small muted" style="align-self:center">Importe variable</span>'}${typeSel('ajustes',i,a.t)}</div>`).join('');
   return `<h3 class="sec">Retención</h3><div class="card">
     <div class="cfgrow" style="border:0;padding-top:0"><div style="align-self:center"><strong>Retención total</strong><div class="small muted">IRPF y cotizaciones aplicados a los conceptos brutos</div></div><div style="display:flex;align-items:center;gap:6px"><input class="inp num mono" id="cfg-ret" inputmode="decimal" data-cfg="ret" value="${fmtIn(d.ret)}" aria-label="Retención en porcentaje"><span>%</span></div></div>
     <label class="switch small" for="cfg-auto"><span>Abrir el asistente de extras al entrar</span><input type="checkbox" id="cfg-auto" data-cfg="auto"${d.auto?' checked':''}></label></div>
   <h3 class="sec">Conceptos fijos mensuales</h3><div class="card">${fijos}<div class="btns"><button class="btn link" data-act="add" data-g="fijos">Añadir concepto fijo</button></div></div>
   <h3 class="sec">Extras · precio por unidad</h3><div class="card">${extras}<div class="btns"><button class="btn link" data-act="add" data-g="extras">Añadir extra por unidad</button></div></div>
-  <h3 class="sec">Otros conceptos variables</h3><div class="card"><p class="small muted" style="margin:0">Se piden en el asistente y se aplican a la nómina del mes siguiente (paga extra, huelga…).</p>${ajs}<div class="btns"><button class="btn link" data-act="add" data-g="ajustes">Añadir concepto variable</button></div></div>
+  <h3 class="sec">Otros conceptos variables</h3><div class="card"><p class="small muted" style="margin:0">Se piden en el asistente y se aplican a la nómina del mes siguiente (paga extra, huelga…). La huelga se registra en días y se resta el importe por día indicado aquí, antes de la retención.</p>${ajs}<div class="btns"><button class="btn link" data-act="add" data-g="ajustes">Añadir concepto variable</button></div></div>
   ${NI.rulesBlock()}
   <p class="small muted">Bruto: se le aplica la retención. Neto: se suma tal cual. Los cambios afectan a los meses no cerrados; los meses ya registrados conservan sus tarifas, salvo que pulses «Aplicar tarifas actuales» en su desglose.</p>
   <div class="btns"><button class="btn danger" data-act="reset">Restablecer tarifas de la nómina original</button></div>
@@ -935,6 +941,7 @@ function wizStart(A,auto){
   const steps=prices.map(e=>({k:'ex',e}));
   steps.push({k:'aj'},{k:'sum'});
   S.wiz={A,auto,prices,steps,i:0,vals:clone(a.act||{}),aj:clone((S.recs[addM(A,1)]||{}).aj||{})};
+  {const rn=S.recs[addM(A,1)]||{};S.cfg.ajustes.forEach(d=>{const v=+S.wiz.aj[d.id]||0;if(d.dias&&v<0){const p=ajPrecio(rn,d);S.wiz.aj[d.id]=p>0?r2n(-v/p):0}})}
   wizRender();
 }
 function wizRender(){
@@ -954,14 +961,15 @@ function wizRender(){
       <p class="calcline" id="wc"></p>`;
     }
   }else if(st.k==='aj'){
-    body=`<h4>Otros conceptos de la nómina de ${mesN(N)}</h4><p class="muted small">Déjalos en blanco si no aplican. Para la huelga, introduce el descuento en negativo.</p>
-    ${S.cfg.ajustes.map((d,j)=>`<div class="field" style="margin-top:12px"><label for="aj-${j}">${esc(d.n)}</label><input class="inp num mono" id="aj-${j}" data-aj="${d.id}" inputmode="decimal" value="${w.aj[d.id]?fmtIn(w.aj[d.id]):''}" placeholder="0,00"></div>`).join('')}`;
+    body=`<h4>Otros conceptos de la nómina de ${mesN(N)}</h4><p class="muted small">Déjalos en blanco si no aplican. La huelga se indica en número de días.</p>
+    ${S.cfg.ajustes.map((d,j)=>`<div class="field" style="margin-top:12px"><label for="aj-${j}">${esc(d.n)}${d.dias?` · días (${eur(ajPrecio(S.recs[N],d))} por día, antes de la retención)`:''}</label><input class="inp num mono" id="aj-${j}" data-aj="${d.id}"${d.dias?' data-dias="1"':''} inputmode="decimal" value="${w.aj[d.id]?fmtIn(w.aj[d.id]):''}" placeholder="${d.dias?'0':'0,00'}"></div>`).join('')}
+    ${S.cfg.ajustes.some(d=>d.dias&&!(ajPrecio(S.recs[N],d)>0))?'<p class="small" style="color:var(--neg,#b42318);margin:8px 0 0">El descuento por día de huelga está a 0. Indícalo en Tarifas → Otros conceptos variables.</p>':''}`;
   }else{
     const c=calc(N,{act:w.vals,aj:w.aj,prices:w.prices});
     const ex=c.lines.filter(l=>l.g==='extra'),aj=c.lines.filter(l=>l.g==='aj');
     body=`<h4>Resumen de ${mesN(w.A)}</h4>
     ${ex.length?ex.map(l=>`<div class="kv"><span class="k">${esc(l.n)}${l.q!=null?` × ${fmtIn(l.q)}`:''}</span><span class="v">${eur(l.imp)}</span></div>`).join(''):'<p class="muted">Sin extras este mes.</p>'}
-    ${aj.map(l=>`<div class="kv"><span class="k">${esc(l.n)}</span><span class="v">${eur(l.imp)}</span></div>`).join('')}
+    ${aj.map(l=>`<div class="kv"><span class="k">${esc(l.n)}${l.dias?` × ${fmtIn(l.q)} día${l.q==1?'':'s'}`:''}</span><span class="v">${eur(l.imp)}</span></div>`).join('')}
     <div class="grp">Nómina estimada de ${lab(N)}</div>
     <div class="kv"><span class="k">Fijos</span><span class="v">${eur(c.fijoNet)}</span></div>
     <div class="kv"><span class="k">Extras netos</span><span class="v">${eur(c.extraNet)}</span></div>
@@ -992,8 +1000,9 @@ async function wizSave(){
   r.actConf=true;r.ts=Date.now();
   const aj={};Object.keys(w.aj).forEach(k=>{if(+w.aj[k])aj[k]=+w.aj[k]});
   const rn=S.recs[N];
-  const ajChanged=JSON.stringify(aj)!==JSON.stringify((rn&&rn.aj)||{});
-  if(ajChanged){rec(N).aj=aj}
+  const ajP={};S.cfg.ajustes.forEach(d=>{if(d.dias&&aj[d.id]>0)ajP[d.id]=ajPrecio(rn,d)});
+  const ajChanged=JSON.stringify(aj)!==JSON.stringify((rn&&rn.aj)||{})||JSON.stringify(ajP)!==JSON.stringify((rn&&rn.ajP)||{});
+  if(ajChanged){const x=rec(N);x.aj=aj;if(Object.keys(ajP).length)x.ajP=ajP;else delete x.ajP}
   const auto=w.auto;
   closeModal();
   saveRec(A);if(ajChanged)saveRec(N);
@@ -1024,7 +1033,7 @@ function openReal(M,auto){
 /* ---------- desglose ---------- */
 function openDet(M){
   const c=calc(M),A=addM(M,-1),a=S.recs[A]||{};
-  const sec=(t,g)=>{const ls=c.lines.filter(l=>l.g===g);if(!ls.length)return'';return `<div class="grp">${t}</div>`+ls.map(l=>`<div class="kv"><span class="k">${esc(l.n)}${l.q!=null?` <span class="mono">× ${fmtIn(l.q)}</span>`:''}${l.t==='n'?' <span class="small">(neto)</span>':''}</span><span class="v">${eur(l.imp)}</span></div>`).join('')};
+  const sec=(t,g)=>{const ls=c.lines.filter(l=>l.g===g);if(!ls.length)return'';return `<div class="grp">${t}</div>`+ls.map(l=>`<div class="kv"><span class="k">${esc(l.n)}${l.q!=null?` <span class="mono">× ${fmtIn(l.q)}${l.dias?' día'+(l.q==1?'':'s'):''}</span>`:''}${l.t==='n'?' <span class="small">(neto)</span>':''}</span><span class="v">${eur(l.imp)}</span></div>`).join('')};
   const snapNote=(c.closed||a.actConf)?'<p class="small muted">Calculado con las tarifas vigentes al registrar este mes.</p>':'';
   openModal(`<div class="eyebrow">Desglose</div><h4>Nómina de ${lab(M)}</h4>
   ${sec('Conceptos fijos','fijo')}
@@ -1070,12 +1079,12 @@ function csv(){
   const exIds=[],exNames={};
   S.cfg.extras.forEach(e=>{exIds.push(e.id);exNames[e.id]=e.n});
   ms.forEach(M=>{const a=S.recs[addM(M,-1)];(a&&a.preciosAct||[]).forEach(e=>{if(!exNames[e.id]){exIds.push(e.id);exNames[e.id]=e.n}})});
-  const head=['Nómina','Mes de actividad',...exIds.map(id=>exNames[id]+(id==='cupos'?' (€)':' (nº)')),...S.cfg.ajustes.map(a=>a.n+' (€)'),'Fijos neto','Extras neto','Otros neto','Neto estimado','Cobrado real','Diferencia','Retención %'];
+  const head=['Nómina','Mes de actividad',...exIds.map(id=>exNames[id]+(id==='cupos'?' (€)':' (nº)')),...S.cfg.ajustes.flatMap(a=>a.dias?[a.n+' (días)',a.n+' (€)']:[a.n+' (€)']),'Fijos neto','Extras neto','Otros neto','Neto estimado','Cobrado real','Diferencia','Retención %'];
   const q=s=>'"'+String(s).replace(/"/g,'""')+'"';
   const lines=[head.map(q).join(';')];
   ms.forEach(M=>{
     const c=calc(M),a=(S.recs[addM(M,-1)]||{}).act||{},aj=(S.recs[M]||{}).aj||{};
-    lines.push([q(M),q(addM(M,-1)),...exIds.map(id=>id==='cupos'?n2(a[id]):String(+a[id]||0).replace('.',',')),...S.cfg.ajustes.map(d=>n2(aj[d.id])),n2(c.fijoNet),n2(c.extraNet),n2(c.ajNet),n2(c.neto),c.real!=null?n2(c.real):'',c.dif!=null?n2(c.dif):'',n2(c.ret)].join(';'));
+    lines.push([q(M),q(addM(M,-1)),...exIds.map(id=>id==='cupos'?n2(a[id]):String(+a[id]||0).replace('.',',')),...S.cfg.ajustes.flatMap(d=>{if(!d.dias)return[n2(aj[d.id])];const l=c.lines.find(x=>x.g==='aj'&&x.id===d.id);return[l&&l.dias?String(l.q).replace('.',','):'',n2(l?l.imp:0)]}),n2(c.fijoNet),n2(c.extraNet),n2(c.ajNet),n2(c.neto),c.real!=null?n2(c.real):'',c.dif!=null?n2(c.dif):'',n2(c.ret)].join(';'));
   });
   offerFile('nomina-'+ym()+'.csv','﻿'+lines.join('\r\n'));
 }
@@ -1126,7 +1135,9 @@ document.addEventListener('click',async e=>{
   else if(a==='reprice'){
     const A=addM(M,-1),ra=S.recs[A],r=S.recs[M];
     if(ra&&ra.actConf){ra.preciosAct=clone(S.cfg.extras);saveRec(A)}
-    if(r&&r.real!=null){r.fijosSnap=clone(S.cfg.fijos);r.retSnap=S.cfg.ret;saveRec(M)}
+    if(r&&r.real!=null){r.fijosSnap=clone(S.cfg.fijos);r.retSnap=S.cfg.ret}
+    if(r&&r.ajP){S.cfg.ajustes.forEach(d=>{if(d.dias&&r.ajP[d.id]!=null)r.ajP[d.id]=+d.v||0})}
+    if(r&&(r.real!=null||r.ajP))saveRec(M);
     openDet(M);render();toast('Tarifas actuales aplicadas a '+lab(M)+'.');
   }
   else if(a==='delm'){
@@ -1145,7 +1156,7 @@ document.addEventListener('click',async e=>{
 document.addEventListener('input',e=>{
   const t=e.target;
   if(S.wiz&&t.id==='wv'){const st=S.wiz.steps[S.wiz.i];S.wiz.vals[st.e.id]=Math.max(st.e.importe?-1e9:0,num(t.value));wizCalcLine();return}
-  if(S.wiz&&t.dataset.aj){S.wiz.aj[t.dataset.aj]=num(t.value);return}
+  if(S.wiz&&t.dataset.aj){S.wiz.aj[t.dataset.aj]=t.dataset.dias?Math.abs(num(t.value)):num(t.value);return}
   if(t.dataset.cfg&&S.draft){
     const g=t.dataset.cfg;
     if(g==='ret')S.draft.ret=num(t.value);
